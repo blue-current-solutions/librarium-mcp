@@ -24,18 +24,25 @@ Part of the Librarium stack:
 
 Every tool inherits the permissions of the `lbrm_pat_*` token you configured, so narrowing the token's scope in the web UI narrows what the LLM can do here. Write tools are gated by the MCP client's per-call approval prompt on top of that.
 
+> **These tables describe `main`.** Some arguments and tools below are newer than
+> the latest stable release (v26.4.2) and first shipped in v26.8.0. An older
+> server rejects an argument it does not know, for example
+> `validating root: unexpected additional properties ["author"]`. See
+> [Version compatibility](#version-compatibility) for what changed, and
+> [Check which version you are running](#check-which-version-you-are-running).
+
 ### Read
 
 | Tool | Args | Returns |
 |---|---|---|
 | `list_libraries` | — | Libraries the current user can access (id, name, description). |
-| `search_books` | `query?`, `author?`, `tag?`, `genre?`, `media_type?`, `read_status?`, `library_id?`, `include?` (shelf/wishlist/suggested/gap/any), `limit?` (default 25, max 100) | Compact book summaries, ranked together across every library the user can read. |
+| `search_books` | `query?`, `author?`\*, `tag?`\*, `genre?`\*, `media_type?`\*, `read_status?`\*, `library_id?`, `include?`\* (shelf/wishlist/suggested/gap/any), `limit?` (default 25, max 100) | Compact book summaries, ranked together across every library the user can read. |
 | `get_book` | `book_id` | Full book record: contributors, tags, genres, series, libraries, your read status. |
 | `lookup_isbn` | `isbn` | Provider-merged catalog lookup (Google Books, Open Library, Hardcover, …). Same call the iOS scan flow uses. |
-| `list_series` | `query?`, `library_id?`, `genre?`, `media_type?`, `status?`, `incomplete?`, `sort?` (name/volumes/missing/read/rating), `limit?` | Each run with how many volumes are held and how many are missing. `incomplete` drops the complete ones. |
-| `get_series` | `series_id?` or `name?`, `only?` (all/missing/held) | The volumes of one run in order, saying which are on the shelf and which are not. |
+| `list_series`\* | `query?`, `library_id?`, `genre?`, `media_type?`, `status?`, `incomplete?`, `sort?` (name/volumes/missing/read/rating), `limit?` | Each run with how many volumes are held and how many are missing. `incomplete` drops the complete ones. |
+| `get_series`\* | `series_id?` or `name?`, `only?` (all/missing/held) | The volumes of one run in order, saying which are on the shelf and which are not. |
 | `get_recent_suggestions` | `limit?` (default 5, max 25) | Recent AI suggestion runs with their books, reasoning, and per-suggestion status. |
-| `list_loans` | `library_id`, `book_id?`, `include_returned?` | Active-only by default; opt-in to returned, narrow to one book. |
+| `list_loans` | `library_id?`\*, `book_id?` (needs `library_id`), `borrower?`\*, `overdue?`\*, `include_returned?` | Active-only by default; opt-in to returned, narrow to one book. Without `library_id` it covers every library the user can read. |
 
 ### Write
 
@@ -49,11 +56,58 @@ Every tool inherits the permissions of the `lbrm_pat_*` token you configured, so
 | `mark_loan_returned` | `library_id`, `loan_id`, `returned_at?` | Marks an active loan returned. Preserves borrower / due date / notes / tags. |
 | `delete_loan` | `library_id`, `loan_id` | Removes a loan record entirely. Prefer `mark_loan_returned` for normal returns. |
 
+\* Needs v26.8.0 or later. The stable v26.4.x releases do not have this tool or
+argument. The three reading-state tools also changed in v26.8.0: the table
+shows the new shape, and v26.4.x still wants `library_id` (required) and
+`edition_id` (optional) on each of them. See
+[Version compatibility](#version-compatibility) for the full list.
+
 Reading state belongs to the work, not to a printing or a library, so the three
 reading-state tools locate it with a `book_id` and nothing else. Marking a book
 read marks it read however many copies or editions are owned. Each is one
 request: the endpoint is a partial update, so a tool names only the fields it
 owns and leaves the rest alone.
+
+## Version compatibility
+
+Tags checked: v26.4.0, v26.4.1, v26.4.2 (stable) and v26.8.0-rc.1. The loan
+tools (`list_loans`, `create_loan`, `mark_loan_returned`, `delete_loan`) first
+shipped in v26.4.2; v26.4.0 and v26.4.1 do not have them. Apart from that, v26.4.2
+and `main` differ as below, and v26.8.0-rc.1 matches `main`. The resources are
+the same in every one of them.
+
+| Tool | Stable v26.4.x | v26.8.0 and later |
+|---|---|---|
+| `search_books` | `query` (required), `library_id?`, `limit?` | `query` becomes optional, so you can browse by filter alone. Adds `author`, `tag`, `genre`, `media_type`, `read_status` and `include`. |
+| `list_loans` | `library_id` (required), `book_id?`, `include_returned?` | `library_id` becomes optional (all libraries). Adds `borrower` and `overdue`. `book_id` still needs `library_id`. |
+| `list_series`, `get_series` | Not available. | Added. |
+| `set_read_status`, `set_rating`, `write_review` | `book_id` and `library_id` (both required), `edition_id?` | `book_id` only. `library_id` and `edition_id` are removed. |
+| `add_book_by_isbn`, `get_book`, `lookup_isbn`, `list_libraries`, `get_recent_suggestions`, `create_loan`, `mark_loan_returned`, `delete_loan` | Same arguments as the tables above (the loan tools need v26.4.2 or later). | Same arguments as the tables above. |
+
+Each tool checks its arguments against a strict schema, so a stable server
+rejects an argument it does not list (`unexpected additional properties`), and
+a v26.8.0 server rejects `library_id` and `edition_id` on the reading-state
+tools. Match the arguments to the version you run.
+
+### Check which version you are running
+
+The server reports its version in three places:
+
+- The MCP `initialize` result carries it as `serverInfo.version`. Many clients
+  show this in their server list or connection details.
+- `GET /health` returns `{"status":"ok","version":"..."}`:
+
+  ```sh
+  curl -H "Authorization: Bearer <mcp-token>" http://localhost:8090/health
+  ```
+
+- The startup log has a `librarium-mcp version=...` line.
+
+A release build reports its version without the `v`, for example `26.4.2` or
+`26.8.0-rc.1`, and a nightly build looks like `26.8.1-nightly.202608080642`. A
+build with no injected version reports `0.0.0-dev` and the start time.
+`:latest` is a moving tag, so read the version rather than assuming it is new
+enough.
 
 ## Resources
 
@@ -92,6 +146,9 @@ All resources return `application/json`. Templated URIs use RFC 6570 `{name}` pl
        volumes:
          - ./mcp-data:/data
    ```
+
+   The tool arguments in this README need v26.8.0 or later in places. See
+   [Version compatibility](#version-compatibility).
 
 3. Start it: `docker compose up -d mcp`. On first boot the server generates an inbound MCP token, prints it in the log, and persists it to `/data/mcp-token`. Copy that value.
 4. Add the server to your MCP client (e.g. Claude Desktop's `claude_desktop_config.json`):
